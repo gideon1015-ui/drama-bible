@@ -56,6 +56,35 @@
   .ch-pill:active, .btn-play:active, .btn-bp:active { transform:scale(0.98); opacity:0.88; }
   .solo { font-size:10px; color:var(--terra); font-weight:700; }
   footer { margin-top:24px; text-align:center; font-size:12px; color:var(--muted); line-height:1.5; }
+  [hidden] { display:none !important; }
+  body.filter-mode .tabs, body.filter-mode .picker-row, body.filter-mode .book-sec { display:none !important; }
+  .filter-bar {
+    background:var(--card); border:1px solid var(--line); border-radius:16px;
+    padding:14px 16px 12px; margin-bottom:12px;
+  }
+  .fb-title { font-size:14px; font-weight:800; color:var(--terra); letter-spacing:-0.2px; }
+  .fb-sub { font-size:18px; font-weight:800; line-height:1.4; margin-top:4px; }
+  .fb-all {
+    appearance:none; border:1px solid var(--line); background:var(--pill-bg); color:var(--text);
+    font-size:14px; font-weight:700; border-radius:12px; padding:10px 14px; min-height:44px;
+    cursor:pointer; margin-top:10px;
+  }
+  .fb-all:active { transform:scale(0.98); opacity:0.88; }
+  .ws-card { margin:0 0 14px; text-align:center; }
+  .ws-card img {
+    display:block; width:100%; max-width:420px; height:auto; margin:0 auto;
+    border-radius:16px; box-shadow:0 8px 24px rgba(0,0,0,0.18);
+  }
+  .filter-heading { margin:2px 0 10px; font-size:16px; font-weight:800; }
+  .filter-book {
+    background:var(--card); border:1px solid var(--line); border-radius:16px;
+    padding:14px; margin-bottom:12px;
+  }
+  .filter-book h2 {
+    margin:0 0 10px; font-size:17px; font-weight:800;
+    display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;
+  }
+  .filter-book h2 .range-tag { font-size:13px; font-weight:700; color:var(--terra); }
 </style>
 </head>
 <body>
@@ -63,6 +92,18 @@
   <h1>📖 드라마바이블 · BibleProject</h1>
   <p>성경 66권 1,189장 원탭 바로 열기 · 멈출 때까지 자동 연속 재생</p>
 </header>
+
+<section id="filterBar" class="filter-bar" hidden aria-live="polite">
+  <div class="fb-title" id="fbTitle"></div>
+  <div class="fb-sub" id="fbSub"></div>
+  <button type="button" class="fb-all" id="fbAll">전체 목차 보기</button>
+</section>
+
+<figure id="wsCard" class="ws-card" hidden>
+  <img id="wsImg" alt="우리순 성경통독 카드" loading="eager" decoding="async">
+</figure>
+
+<main id="filterResult" hidden></main>
 
 <div class="tabs">
   <button type="button" id="tabOT" class="active" onclick="setT('OT')">구약 39권</button>
@@ -110,6 +151,224 @@ function showBook(code) {
   if (el) el.classList.add('active');
 }
 setT('OT');
+
+/* ── 말씀 구간 필터 (?ranges=gen:1-7,exo:1-2 / ?book=gen&from=1&to=7&day=1&date=20270111) ── */
+const BASE_TITLE = document.title;
+const fbEl = document.getElementById('filterBar');
+const fbTitleEl = document.getElementById('fbTitle');
+const fbSubEl = document.getElementById('fbSub');
+const fbAllBtn = document.getElementById('fbAll');
+const wsCardEl = document.getElementById('wsCard');
+const wsImgEl = document.getElementById('wsImg');
+const filterResultEl = document.getElementById('filterResult');
+
+function pillsOf(sec) { return Array.from(sec.querySelectorAll('.ch-pill')); }
+function pillNo(pill) {
+  const m = (pill.textContent || '').match(/(\d+)\s*장/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+function maxChapter(pills) { return pills.reduce((mx, p) => Math.max(mx, pillNo(p)), 0); }
+function findPill(sec, ch) { return pillsOf(sec).find(p => pillNo(p) === ch) || null; }
+
+function parseRangeToken(token) {
+  const m = String(token).trim().toLowerCase().match(/^([a-z0-9]{2,4})(?::(\d+)(?:\s*-\s*(\d+))?)?$/);
+  if (!m) return null;
+  const sec = document.getElementById('sec-' + m[1]);
+  if (!sec) return null;
+  const pills = pillsOf(sec);
+  if (!pills.length) return null;
+  const maxCh = maxChapter(pills);
+  let from = m[2] ? parseInt(m[2], 10) : 1;
+  let to = m[3] ? parseInt(m[3], 10) : (m[2] ? from : maxCh);
+  if (!(from >= 1) || !(to >= 1) || from > to || from > maxCh) return null;
+  to = Math.min(to, maxCh);
+  return { code: m[1], sec: sec, from: from, to: to };
+}
+
+function collectEntries(params) {
+  const order = [];
+  const map = {};
+  const add = (code, sec, from, to) => {
+    if (!map[code]) {
+      map[code] = { code: code, sec: sec, name: sec.dataset.name || code, set: {} };
+      order.push(code);
+    }
+    for (let c = from; c <= to; c++) map[code].set[c] = true;
+  };
+  const raw = params.get('ranges');
+  if (raw) {
+    raw.split(',').forEach(tok => {
+      const r = parseRangeToken(tok);
+      if (r) add(r.code, r.sec, r.from, r.to);
+    });
+  }
+  if (!order.length) {
+    const b = (params.get('book') || '').trim().toLowerCase();
+    const sec = b ? document.getElementById('sec-' + b) : null;
+    if (sec) {
+      const pills = pillsOf(sec);
+      if (pills.length) {
+        const maxCh = maxChapter(pills);
+        const fRaw = params.get('from');
+        const tRaw = params.get('to');
+        let from = (fRaw === null || fRaw === '') ? 1 : parseInt(fRaw, 10);
+        let to = (tRaw === null || tRaw === '') ? maxCh : parseInt(tRaw, 10);
+        if (isNaN(from)) from = 1;
+        if (isNaN(to)) to = maxCh;
+        if (from >= 1 && to >= 1 && from <= to && from <= maxCh) {
+          add(b, sec, from, Math.min(to, maxCh));
+        }
+      }
+    }
+  }
+  return order.map(code => {
+    const e = map[code];
+    const chapters = Object.keys(e.set).map(Number).sort((a, b) => a - b);
+    return { code: e.code, sec: e.sec, name: e.name, chapters: chapters };
+  });
+}
+
+function chapterSegments(chapters) {
+  const segs = [];
+  chapters.forEach(c => {
+    const last = segs[segs.length - 1];
+    if (last && c === last[1] + 1) last[1] = c;
+    else segs.push([c, c]);
+  });
+  return segs.map(s => s[0] === s[1] ? (s[0] + '장') : (s[0] + '장~' + s[1] + '장'));
+}
+function formatSummary(entries) {
+  return entries.map(e => e.name + ' ' + chapterSegments(e.chapters).join(', ')).join(' · ');
+}
+
+function parseDay(params) {
+  const raw = (params.get('day') || '').trim();
+  if (!/^\d{1,3}$/.test(raw)) return null;
+  const n = parseInt(raw, 10);
+  return (n >= 1 && n <= 999) ? n : null;
+}
+function parseDate(params) {
+  const raw = (params.get('date') || '').trim();
+  if (!/^\d{8}$/.test(raw)) return null;
+  const y = parseInt(raw.slice(0, 4), 10);
+  const mo = parseInt(raw.slice(4, 6), 10);
+  const d = parseInt(raw.slice(6, 8), 10);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return raw;
+}
+function fmtDate(raw) { return raw.slice(0, 4) + '.' + raw.slice(4, 6) + '.' + raw.slice(6, 8); }
+
+function bpOverlaps(a, chapters) {
+  const m = (a.textContent || '').match(/(\d+)\s*(?:[~-]\s*(\d+))?\s*장/);
+  if (!m) return true;
+  const s = parseInt(m[1], 10);
+  const e = m[2] ? parseInt(m[2], 10) : s;
+  return chapters.some(c => c >= s && c <= e);
+}
+
+function buildFilterView(entries, day, date) {
+  document.body.classList.add('filter-mode');
+  fbEl.hidden = false;
+
+  let title;
+  if (day && date) title = '2027 우리순 성경통독 · ' + day + '일차 (' + fmtDate(date) + ')';
+  else if (day) title = '2027 우리순 성경통독 · ' + day + '일차';
+  else if (date) title = '2027 우리순 성경통독 · ' + fmtDate(date);
+  else title = '드라마바이블 · 오늘의 말씀 구간';
+  fbTitleEl.textContent = title;
+  const summary = formatSummary(entries);
+  fbSubEl.textContent = summary;
+  document.title = summary + ' · 드라마바이블';
+
+  if (day && date) {
+    wsImgEl.alt = (day ? day + '일차 ' : '') + '우리순 성경통독 카드';
+    wsImgEl.src = 'woorisoon/woorisoon_2027_d' + String(day).padStart(2, '0') + '_' + date + '.jpg';
+  } else {
+    wsImgEl.removeAttribute('src');
+    wsCardEl.hidden = true;
+  }
+
+  filterResultEl.innerHTML = '';
+  filterResultEl.hidden = false;
+  const heading = document.createElement('h2');
+  heading.className = 'filter-heading';
+  heading.textContent = '오늘의 드라마바이블';
+  filterResultEl.appendChild(heading);
+
+  entries.forEach(entry => {
+    const card = document.createElement('section');
+    card.className = 'filter-book';
+    card.dataset.book = entry.code;
+
+    const h2 = document.createElement('h2');
+    const nm = document.createElement('span');
+    nm.textContent = entry.name;
+    const tg = document.createElement('span');
+    tg.className = 'range-tag';
+    tg.textContent = chapterSegments(entry.chapters).join(', ');
+    h2.appendChild(nm);
+    h2.appendChild(tg);
+    card.appendChild(h2);
+
+    const row = document.createElement('div');
+    row.className = 'action-row';
+    const first = findPill(entry.sec, entry.chapters[0]);
+    if (first) {
+      const play = document.createElement('a');
+      play.className = 'btn-play';
+      play.href = first.getAttribute('href');
+      play.target = '_blank';
+      play.rel = 'noopener noreferrer';
+      play.textContent = entry.chapters.length === 1
+        ? ('▶ ' + entry.chapters[0] + '장 바로 듣기')
+        : ('▶ ' + entry.chapters[0] + '장부터 듣기');
+      row.appendChild(play);
+    }
+    const bps = Array.from(entry.sec.querySelectorAll('.action-row .btn-bp'));
+    let picked = bps.filter(a => bpOverlaps(a, entry.chapters));
+    if (!picked.length) picked = bps;
+    picked.forEach(a => row.appendChild(a.cloneNode(true)));
+    if (row.children.length) card.appendChild(row);
+
+    const grid = document.createElement('div');
+    grid.className = 'ch-grid';
+    entry.chapters.forEach(ch => {
+      const p = findPill(entry.sec, ch);
+      if (p) grid.appendChild(p.cloneNode(true));
+    });
+    if (grid.children.length) card.appendChild(grid);
+
+    filterResultEl.appendChild(card);
+  });
+}
+
+function exitFilter() {
+  document.body.classList.remove('filter-mode');
+  fbEl.hidden = true;
+  wsCardEl.hidden = true;
+  filterResultEl.hidden = true;
+  filterResultEl.innerHTML = '';
+  wsImgEl.removeAttribute('src');
+  document.title = BASE_TITLE;
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  setT(curT);
+}
+
+wsImgEl.addEventListener('load', function () {
+  if (wsImgEl.getAttribute('src')) wsCardEl.hidden = false;
+});
+wsImgEl.addEventListener('error', function () {
+  wsCardEl.hidden = true;
+});
+fbAllBtn.addEventListener('click', exitFilter);
+
+(function bootFilter() {
+  const params = new URLSearchParams(location.search);
+  const entries = collectEntries(params);
+  if (!entries.length) return;
+  buildFilterView(entries, parseDay(params), parseDate(params));
+})();
 </script>
 </body>
 </html>
